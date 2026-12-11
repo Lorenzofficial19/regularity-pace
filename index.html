@@ -61,6 +61,10 @@
 <aside id="planSheet" class="sheet" hidden>
   <div class="sheet-head"><h2>Rally plan</h2><button class="close" data-close>Done</button></div>
   <div class="sheet-body">
+    <div class="cta">
+      <div><b>Got the roadbook?</b><p class="hint">Photograph its pages and Claude reads the km, averages, controls and speed zones, then builds this plan. You check it all first.</p></div>
+      <button id="bRoadbook" class="primary">📷 Read roadbook</button>
+    </div>
     <label class="f">Rally name<input id="pName" autocomplete="off"></label>
     <div class="row">
       <label class="f grow">Start time (hour zero)<input id="pStart" type="time" step="1"></label>
@@ -150,6 +154,34 @@
 </aside>
 
 <!-- Settings sheet -->
+<aside id="rbSheet" class="sheet" hidden>
+  <div class="sheet-head"><h2>Read roadbook</h2><button class="close" data-close>Close</button></div>
+  <div class="sheet-body">
+    <div id="rbPick" class="rbstep">
+      <p class="hint">Photograph every page of the timed section, in order, flat and in good light, or pick the PDF. Up to 12 files.</p>
+      <div class="row">
+        <label class="btn primary grow">📷 Camera<input id="rbCam" class="vh" type="file" accept="image/*" capture="environment"></label>
+        <label class="btn grow">Photos or PDF<input id="rbFiles" class="vh" type="file" accept="image/*,application/pdf" multiple></label>
+      </div>
+      <ol id="rbThumbs" class="thumbs"></ol>
+      <label class="f">Notes for Claude (optional)<input id="rbNotes" autocomplete="off" placeholder="e.g. We are car 12. Only section 2."></label>
+      <div id="rbKeyBox" class="clockbox">
+        <label class="f">Claude API key<input id="rbKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…"></label>
+        <p class="hint">Create one at <b>platform.claude.com</b> → API keys. It is billed to that Anthropic Console account (separate from a Claude subscription) and stays saved on this phone only. Setting a monthly spend limit there is a good idea.</p>
+      </div>
+      <p id="rbErr" class="rberr" hidden></p>
+      <button id="rbRead" class="primary">Read roadbook</button>
+      <p class="hint">The pages go to Anthropic's Claude API (Claude Opus 5.5) to be read. A read usually takes 1–3 minutes and costs roughly US$0.10–0.50, more for many pages.</p>
+    </div>
+    <div id="rbBusy" class="rbstep rbbusy" hidden>
+      <div class="spin" aria-hidden="true"></div>
+      <p id="rbStatus" role="status" aria-live="polite">Preparing the pages…</p>
+      <button id="rbStop" class="ghost">Stop</button>
+    </div>
+    <div id="rbReview" class="rbstep" hidden></div>
+  </div>
+</aside>
+
 <aside id="moreSheet" class="sheet" hidden>
   <div class="sheet-head"><h2>Settings</h2><button class="close" data-close>Done</button></div>
   <div class="sheet-body">
@@ -164,6 +196,11 @@
     <p class="hint">Simulates a car driving your route so you can rehearse at home. Turn it on, press Start, and move the slider to drive faster or slower than the target.</p>
     <label class="tog"><input type="checkbox" id="oSim"> Simulate driving</label>
     <label class="f">Simulated speed: <b id="oSimVal">40</b> km/h<input type="range" id="oSimSpeed" min="0" max="120" step="1" value="40"></label>
+    <h3>Reading roadbook photos</h3>
+    <p class="hint">Plan → <b>Read roadbook</b> sends roadbook photos to Claude using your own Anthropic API key.</p>
+    <div id="oKeyState" class="summary"></div>
+    <div class="row"><label class="f grow">Claude API key<input id="oKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…"></label><button id="oKeySave" class="ghost">Save</button></div>
+    <button id="oKeyDel" class="ghost danger">Remove key from this phone</button>
     <h3>Good to know</h3>
     <p class="hint">Keep the phone on a charger with the screen on: browsers pause GPS when the screen locks. Phone GPS is usually accurate to 3–10 m, so treat tenths of a second as a guide, not gospel.</p>
   </div>

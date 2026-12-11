@@ -4,6 +4,8 @@ import { buildSchedule, idealRangeAt, deltaFor, idealDistAt, nextPointIndex, req
 import { fetchRoute, straightRoute, instructionText, instructionIcon } from './route.js';
 import { makeOdo, toRoadbook, toRoute, factorAt } from './odo.js';
 import { parseCoords, searchPlaces, searchPlacesOnce } from './places.js';
+import { fitImage, MAX_FILES, roadbookPoints, roadbookZones, entryLabel } from './roadbook.js';
+import { readRoadbook, MODEL } from './claude.js';
 
 const $ = s => document.querySelector(s);
 const KEY = 'regularity-pace.v1';
@@ -787,18 +789,23 @@ async function submitSearch(q) {
   clearTimeout(sugTimer); sugAbort?.abort();
   const ctl = sugAbort = new AbortController();
   renderSug([], 'Searching…');
-  const wait = 1100 - (Date.now() - lastSubmit);
-  if (wait > 0) await new Promise(r => setTimeout(r, wait));
-  if (ctl.signal.aborted) return;
-  lastSubmit = Date.now();
   try {
-    const found = await searchPlacesOnce(q, searchNear(), { signal: ctl.signal, lang: S.settings.lang === 'en' ? 'en' : 'es' });
+    const found = await nominatim(q, ctl.signal);
     if (ctl.signal.aborted) return;
     renderSug(found.map(pl => ({ ...pl, icon: '•' })), found.length ? '' : `No places found for “${q}”. Try another name, or paste coordinates.`);
   } catch (e) {
     if (ctl.signal.aborted) return;
     renderSug([], `Search failed (${e.message}). Paste coordinates or a Google Maps link, or tap the map.`);
   }
+}
+
+/** One Nominatim search, at most one per 1.1 s across the whole app (their usage policy). */
+async function nominatim(q, signal) {
+  const wait = 1100 - (Date.now() - lastSubmit);
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+  lastSubmit = Date.now();
+  return searchPlacesOnce(q, searchNear(), { signal, lang: S.settings.lang === 'en' ? 'en' : 'es' });
 }
 
 function pickPlace(pl) {
@@ -890,15 +897,13 @@ document.querySelectorAll('[data-close]').forEach(b => { b.onclick = () => close
 
 $('#pName').onchange = e => { S.plan.name = e.target.value; save(); };
 $('#pTol').onchange = e => { S.plan.tolerance = Math.max(0, +e.target.value || 0); save(); };
-$('#pStart').onchange = e => {
-  const v = e.target.value;
-  if (!v) { S.plan.startTime = null; } else {
-    const [h, m, s] = v.split(':').map(Number);
-    const d = new Date(); d.setHours(h, m, s || 0, 0);
-    S.plan.startTime = d.getTime();
-  }
-  changed({ redraw: false });
-};
+function setStartClock(v) {
+  if (!v) { S.plan.startTime = null; return; }
+  const [h, m, s] = v.split(':').map(Number);
+  const d = new Date(); d.setHours(h, m, s || 0, 0);
+  S.plan.startTime = d.getTime();
+}
+$('#pStart').onchange = e => { setStartClock(e.target.value); changed({ redraw: false }); };
 $('#bStartNow').onclick = () => { S.plan.startTime = Math.floor(now() / 1000) * 1000; changed({ redraw: false }); toast(`Start time ${fmtClock(S.plan.startTime)}`); };
 
 $('#bAddTap').onclick = e => { S.addMode = !S.addMode; e.target.classList.toggle('on', S.addMode); if (S.addMode) toast('Tap the map to drop points'); };
@@ -1004,6 +1009,237 @@ $('#bClear').onclick = () => { if (S.running) stopDrive(); S.plan.points = []; S
 $('#bLogCsv').onclick = () => download('checkpoint-times.csv', 'run,point,ideal,actual,delta_s\n' + S.log.map(r => [r.run, `"${String(r.name).replace(/"/g, '""')}"`, new Date(r.ideal).toISOString(), new Date(r.actual).toISOString(), r.delta.toFixed(2)].join(',')).join('\n'), 'text/csv');
 $('#bLogClear').onclick = () => { S.log = []; save(); renderLog(); };
 
+// ---------- read a roadbook photo or PDF with Claude → review → plan
+// Pages go to Claude (claude.js) with the crew's own API key, kept under its own localStorage key so it is
+// never part of a plan export. Nothing in the plan changes until "Build the plan" on the review.
+const KEY_CLAUDE = 'regularity-pace.claude-key';
+const getKey = () => { try { return localStorage.getItem(KEY_CLAUDE) || ''; } catch { return ''; } };
+function setKey(k) { try { if (k) localStorage.setItem(KEY_CLAUDE, k); else localStorage.removeItem(KEY_CLAUDE); } catch { /* storage blocked */ } renderKeyState(); }
+const RB = { files: [], read: null, usage: null, on: new Set(), zon: new Set(), dirs: false, place: {}, startTime: '', totalKm: null, abort: null, timer: null };
+const rbInclude = e => (e.kind === 'direction' ? RB.dirs : RB.on.has(e.id));
+const currentEnd = w => { const pts = S.plan.points; return pts.length >= 2 ? (w === 'start' ? pts[0] : pts[pts.length - 1]) : null; };
+
+function renderKeyState() {
+  const k = getKey();
+  $('#oKeyState').textContent = k ? `Key saved on this phone (ends …${k.slice(-4)}).` : 'No key saved.';
+  $('#oKeyDel').hidden = !k;
+  $('#rbKeyBox').hidden = !!k;
+}
+function rbShow(step) { for (const id of ['rbPick', 'rbBusy', 'rbReview']) $(`#${id}`).hidden = id !== step; }
+function rbError(msg) { $('#rbErr').textContent = msg || ''; $('#rbErr').hidden = !msg; }
+
+function renderRbFiles() {
+  $('#rbThumbs').innerHTML = RB.files.map((f, i) => `<li>${f.url ? `<img src="${f.url}" alt="Page ${i + 1}">` : 'PDF'}<span class="n">${i + 1}</span><button data-x="${i}" aria-label="Remove page ${i + 1}">✕</button></li>`).join('');
+  $('#rbRead').disabled = !RB.files.length;
+}
+function addRbFiles(list) {
+  rbError('');
+  for (const file of list) {
+    if (RB.files.length >= MAX_FILES) { toast(`Up to ${MAX_FILES} files per read`); break; }
+    const pdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (!pdf && !file.type.startsWith('image/')) { toast(`${file.name} is not a photo or a PDF`); continue; }
+    if (pdf && file.size > 20e6) { toast(`${file.name} is over 20 MB. Send its pages as photos instead.`, 4000); continue; }
+    RB.files.push({ file, pdf, url: pdf ? '' : URL.createObjectURL(file) });
+  }
+  renderRbFiles();
+}
+
+const blobToBase64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+/** Photos are re-encoded as JPEG at the largest size Claude reads without shrinking them again (fitImage). */
+async function pageFor({ file, pdf }) {
+  if (pdf) return { media_type: 'application/pdf', data: await blobToBase64(file) };
+  let img, url;
+  try {
+    if (self.createImageBitmap) img = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
+    if (!img) { url = URL.createObjectURL(file); img = new Image(); img.src = url; await img.decode(); }
+    const { w, h } = fitImage(img.naturalWidth || img.width, img.naturalHeight || img.height);
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(img, 0, 0, w, h);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.88));
+    return { media_type: 'image/jpeg', data: await blobToBase64(blob) };
+  } catch { throw new Error(`Could not open ${file.name || 'a photo'}. Try a JPEG or PNG.`); }
+  finally { img?.close?.(); if (url) URL.revokeObjectURL(url); }
+}
+
+async function startRead() {
+  rbError('');
+  const typed = $('#rbKey').value.trim();
+  if (typed) {
+    if (!/^sk-ant-/.test(typed)) { rbError('That doesn’t look like a Claude API key (they start with sk-ant-).'); return; }
+    setKey(typed); $('#rbKey').value = '';
+  }
+  const apiKey = getKey();
+  if (!apiKey) { rbError('Add your Claude API key first.'); $('#rbKey').focus(); return; }
+  if (!RB.files.length) { rbError('Add the roadbook photos or PDF first.'); return; }
+  if (navigator.onLine === false) { rbError('Reading needs internet. Try again when you have signal.'); return; }
+  const ctl = RB.abort = new AbortController();
+  const t0 = Date.now();
+  let status = 'Preparing the pages…';
+  const show = () => { $('#rbStatus').textContent = `${status} ${Math.round((Date.now() - t0) / 1000)} s`; };
+  rbShow('rbBusy'); show();
+  clearInterval(RB.timer); RB.timer = setInterval(show, 1000);
+  try {
+    const pages = [];
+    for (const f of RB.files) {
+      pages.push(await pageFor(f));
+      if (ctl.signal.aborted) throw Object.assign(new Error('Stopped'), { aborted: true });
+    }
+    const res = await readRoadbook({
+      apiKey, pages, crewNotes: $('#rbNotes').value, signal: ctl.signal,
+      onProgress: p => { status = p.phase === 'waiting' ? 'Sending to Claude…' : p.phase === 'thinking' ? 'Claude is reading the roadbook…' : `Writing the plan: ${p.entries} items…`; show(); },
+    });
+    const rb = RB.read = res.roadbook;
+    RB.usage = res.usage;
+    RB.on = new Set(rb.entries.filter(e => e.kind !== 'direction').map(e => e.id));
+    RB.zon = new Set(rb.zones.map(z => z.id));
+    RB.dirs = false;
+    RB.startTime = rb.startTime || (S.plan.startTime ? fmtClock(S.plan.startTime) : '');
+    RB.totalKm = rb.totalKm;
+    const placeState = w => ({ q: [w === 'start' ? rb.startPlace : rb.finishPlace, rb.region].filter(Boolean).join(', '), results: [], busy: false, err: '', choice: currentEnd(w) ? 'keep' : 'none' });
+    RB.place = { start: placeState('start'), finish: placeState('finish') };
+    renderRbReview(); rbShow('rbReview');
+    if (S.openSheet !== 'rb') toast('Roadbook read. Open Plan → Read roadbook to check it.', 4000);
+    findPlace('start').then(() => findPlace('finish'));
+  } catch (e) {
+    rbShow('rbPick');
+    if (!e.aborted) rbError(e.message);
+  } finally { clearInterval(RB.timer); RB.abort = null; }
+}
+
+/** Search the start or finish name the roadbook gives (Nominatim, explicit search only). */
+async function findPlace(w) {
+  const st = RB.place[w];
+  if (!st || st.busy) return;
+  if (!st.q.trim()) { st.err = 'The roadbook gives no place name. Type one and press Search.'; renderRbPlace(w); return; }
+  st.busy = true; st.err = ''; renderRbPlace(w);
+  try {
+    st.results = (await nominatim(st.q)).slice(0, 5);
+    if (st.results.length) st.choice = '0';
+    else st.err = 'Not found. Try a shorter name, a nearby landmark, or the town.';
+  } catch (e) { st.err = `Search failed (${e.message}).`; }
+  st.busy = false; renderRbPlace(w);
+}
+function renderRbPlace(w) {
+  const el = $(`#rbPlace-${w}`); if (!el || !RB.place[w]) return;
+  const st = RB.place[w], cur = currentEnd(w), label = w === 'start' ? 'Start' : 'Finish';
+  const printed = w === 'start' ? RB.read.startPlace : RB.read.finishPlace;
+  const opt = (v, text) => `<option value="${v}"${st.choice === v ? ' selected' : ''}>${text}</option>`;
+  const opts = st.results.map((pl, i) => opt(String(i), `${esc(pl.title)}${pl.sub ? ` — ${esc(pl.sub)}` : ''} (${esc(distLabel(pl))} away)`));
+  if (cur) opts.push(opt('keep', `Keep the current ${w}: ${esc(cur.name)}`));
+  opts.push(opt('none', 'Not chosen yet'));
+  el.innerHTML = `<b>${label}${printed ? `: “${esc(printed)}” in the roadbook` : ''}</b>
+    <div class="row"><input data-q="${w}" value="${esc(st.q)}" aria-label="Search the ${w}" enterkeyhint="search" autocomplete="off"><button class="ghost" data-find="${w}"${st.busy ? ' disabled' : ''}>${st.busy ? 'Searching…' : 'Search'}</button></div>
+    <select data-choice="${w}" aria-label="${label} place">${opts.join('')}</select>
+    ${st.err ? `<p class="hint warn">${esc(st.err)}</p>` : ''}`;
+}
+function rbWarnings() {
+  const { warnings } = roadbookPoints(RB.read, { include: rbInclude, totalKm: RB.totalKm });
+  const all = [...RB.read.warnings, ...warnings];
+  $('#rbWarn').innerHTML = all.map(w => `<li>${esc(w)}</li>`).join('');
+  $('#rbWarn').hidden = !all.length;
+}
+function renderRbReview() {
+  const rb = RB.read; if (!rb) return;
+  const main = rb.entries.filter(e => e.kind !== 'direction'), dirs = rb.entries.filter(e => e.kind === 'direction');
+  const n = (k, one, many) => { const c = main.filter(e => e.kind === k).length; return `${c} ${c === 1 ? one : many}`; };
+  const pl = (c, one, many) => `${c} ${c === 1 ? one : many}`;
+  const detail = e => [e.avgKmh ? `average ${e.avgKmh} km/h` : '', e.arrive ? `arrive ${e.arrive}` : '', e.leave ? `leave ${e.leave}` : '', e.holdS ? `stop ${e.holdS} s` : ''].filter(Boolean).join(' · ');
+  const item = e => `<li><label><input type="checkbox" data-e="${e.id}"${RB.on.has(e.id) ? ' checked' : ''}><span class="km">km ${esc(e.km)}</span>
+    <span class="tx"><span class="tag">${esc(entryLabel(e))}</span> ${esc(e.name)}${detail(e) ? `<small>${esc(detail(e))}</small>` : ''}${e.note ? `<small>${esc(e.note)}</small>` : ''}${e.unsure ? '<small class="chk">⚠ Hard to read: check it</small>' : ''}</span></label></li>`;
+  const zone = z => `<li><label><input type="checkbox" data-z="${z.id}"${RB.zon.has(z.id) ? ' checked' : ''}><span class="km">km ${esc(z.fromKm)}</span><span class="tx">to km ${esc(z.toKm)} · max ${esc(z.maxKmh)} km/h<small>${esc(z.name)}</small></span></label></li>`;
+  const u = RB.usage || {};
+  $('#rbReview').innerHTML = `
+    <div class="summary rbsum"><b>${esc(rb.title || 'Roadbook')}</b><br>${n('checkpoint', 'control', 'controls')} · ${n('speed_change', 'average change', 'average changes')} · ${n('neutralisation', 'stop', 'stops')} · ${pl(rb.zones.length, 'speed control', 'speed controls')}${dirs.length ? ` · ${pl(dirs.length, 'direction', 'directions')}` : ''}${rb.totalKm != null ? ` · finish at km ${esc(rb.totalKm)}` : ''}</div>
+    <ul id="rbWarn" class="rbwarn" hidden></ul>
+    <label class="f">Start time (hour zero)<input id="rbStart" type="time" step="1" value="${esc(RB.startTime)}"></label>
+    ${rb.startTimeNote ? `<p class="hint">${esc(rb.startTimeNote)}</p>` : ''}
+    <div id="rbPlace-start" class="rbplace"></div>
+    <div id="rbPlace-finish" class="rbplace"></div>
+    <label class="f">Roadbook km at the finish<input id="rbTotal" type="text" inputmode="decimal" value="${esc(RB.totalKm ?? '')}" placeholder="e.g. 48.30" autocomplete="off"></label>
+    <h3>Points (${main.length})</h3>
+    <p class="hint">Untick anything misread. You can correct values afterwards in the plan.</p>
+    <ol class="rblist">${main.map(item).join('') || '<li class="hint">No controls or averages found.</li>'}</ol>
+    ${dirs.length ? `<label class="tog"><input type="checkbox" id="rbDirs"${RB.dirs ? ' checked' : ''}> Add the ${dirs.length} directions as roadbook notes</label>` : ''}
+    <h3>Speed controls (${rb.zones.length})</h3>
+    <ol class="rblist">${rb.zones.map(zone).join('') || '<li class="hint">None found.</li>'}</ol>
+    <p class="hint">Building the plan replaces the points and speed controls you have now. The route is drawn by road from the start to the finish, and every point is placed by its roadbook km.</p>
+    <div class="row"><button id="rbBack" class="ghost">Read again</button><button id="rbApply" class="primary grow">Build the plan</button></div>
+    <p class="hint">Read by ${esc(MODEL)} · ${esc(u.input_tokens ?? '?')} tokens in, ${esc(u.output_tokens ?? '?')} out.</p>`;
+  renderRbPlace('start'); renderRbPlace('finish'); rbWarnings();
+}
+
+async function applyRb() {
+  const rb = RB.read; if (!rb) return;
+  const at = w => {
+    const st = RB.place[w];
+    if (st.choice === 'keep') { const p = currentEnd(w); return p && { lat: +p.lat, lng: +p.lng }; }
+    const pl = st.choice === 'none' ? null : st.results[+st.choice];
+    return pl && { lat: pl.lat, lng: pl.lng };
+  };
+  const a = at('start'), b = at('finish');
+  if (!a || !b) { toast(`Choose the ${!a ? 'start' : 'finish'} place first. Search with another name if it wasn’t found.`, 4000); $(`#rbPlace-${!a ? 'start' : 'finish'}`).scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
+  const { points } = roadbookPoints(rb, { include: rbInclude, totalKm: RB.totalKm });
+  // start and finish are pinned to the map; the rest sit on the start until the route places them by km
+  points.forEach((p, i) => { const c = i === points.length - 1 ? b : a; p.lat = +(+c.lat).toFixed(6); p.lng = +(+c.lng).toFixed(6); });
+  if (S.running) stopDrive();
+  S.plan.points = points;
+  S.plan.zones = roadbookZones(rb, z => RB.zon.has(z.id));
+  S.plan.odoRefs = [];
+  if (rb.title) S.plan.name = rb.title;
+  if (RB.startTime) setStartClock(RB.startTime);
+  S.route = null;
+  const btn = $('#rbApply'); btn.disabled = true; btn.textContent = 'Building the route…';
+  changed();
+  await buildRoute(true);
+  for (const f of RB.files) if (f.url) URL.revokeObjectURL(f.url);
+  Object.assign(RB, { files: [], read: null, usage: null });
+  renderRbFiles(); rbShow('rbPick');
+  openSheet('plan');
+  // a finish km far from the road distance usually means the road route takes other roads than the roadbook
+  const off = S.odo?.rejected.find(x => x.src === 'point' && x.i === S.plan.points.length - 1);
+  if (off && routeValid()) toast(`The road route is ${fmtDist(S.route.total)} but the roadbook says km ${off.r / 1000} at the finish. The route probably takes other roads: add Via points where the roadbook goes, or check the finish place.`, 9000);
+  else toast(`Plan built: ${points.length} points from the roadbook. Check each one before driving.`, 4500);
+}
+
+$('#bRoadbook').onclick = () => { openSheet('rb'); renderKeyState(); renderRbFiles(); if (!RB.abort) rbShow(RB.read ? 'rbReview' : 'rbPick'); };
+$('#rbCam').onchange = e => { addRbFiles(e.target.files); e.target.value = ''; };
+$('#rbFiles').onchange = e => { addRbFiles(e.target.files); e.target.value = ''; };
+$('#rbThumbs').onclick = e => {
+  const x = e.target.closest('[data-x]'); if (!x) return;
+  const [f] = RB.files.splice(+x.dataset.x, 1);
+  if (f?.url) URL.revokeObjectURL(f.url);
+  renderRbFiles();
+};
+$('#rbRead').onclick = startRead;
+$('#rbStop').onclick = () => RB.abort?.abort();
+$('#rbReview').addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.e != null) { if (t.checked) RB.on.add(+t.dataset.e); else RB.on.delete(+t.dataset.e); rbWarnings(); }
+  else if (t.dataset.z != null) { if (t.checked) RB.zon.add(+t.dataset.z); else RB.zon.delete(+t.dataset.z); }
+  else if (t.id === 'rbDirs') { RB.dirs = t.checked; }
+  else if (t.dataset.choice) { RB.place[t.dataset.choice].choice = t.value; }
+  else if (t.dataset.q) { RB.place[t.dataset.q].q = t.value; }
+  else if (t.id === 'rbStart') { RB.startTime = t.value; }
+  else if (t.id === 'rbTotal') {
+    const km = parseKm(t.value);
+    if (km == null && t.value.trim() !== '') { toast('Type the finish km as a number, e.g. 48.30'); t.value = RB.totalKm ?? ''; return; }
+    RB.totalKm = km; rbWarnings();
+  }
+});
+$('#rbReview').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.q) { e.preventDefault(); RB.place[e.target.dataset.q].q = e.target.value; findPlace(e.target.dataset.q); } });
+$('#rbReview').addEventListener('click', e => {
+  const f = e.target.closest('[data-find]');
+  if (f) { const w = f.dataset.find; RB.place[w].q = $(`[data-q="${w}"]`).value; findPlace(w); return; }
+  if (e.target.id === 'rbBack') { RB.read = null; rbShow('rbPick'); }
+  if (e.target.id === 'rbApply') applyRb();
+});
+$('#oKeySave').onclick = () => {
+  const k = $('#oKey').value.trim();
+  if (!/^sk-ant-/.test(k)) { toast('Claude API keys start with sk-ant-'); return; }
+  setKey(k); $('#oKey').value = ''; toast('Key saved on this phone');
+};
+$('#oKeyDel').onclick = () => { setKey(''); toast('Key removed from this phone'); };
+
 const bindSetting = (id, key, prop = 'checked', after) => {
   const el = $(id); el[prop] = S.settings[key];
   el.oninput = () => { S.settings[key] = prop === 'checked' ? el.checked : el.type === 'range' ? +el.value : el.value; save(); after?.(); };
@@ -1023,6 +1259,7 @@ load();
 $('#oVoice').checked = S.settings.voice; $('#oLang').value = S.settings.lang; if (S.settings.night != null) { if (S.settings.night) S.settings.mapStyle = 'night'; delete S.settings.night; } // migrate old setting
 $('#oSim').checked = S.settings.sim; $('#oSimSpeed').value = S.settings.simSpeed; $('#oSimVal').textContent = S.settings.simSpeed;
 setTiles();
+renderKeyState();
 refreshSchedule();
 drawPoints();
 drawRoute(true);

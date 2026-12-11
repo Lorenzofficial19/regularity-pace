@@ -38,9 +38,12 @@ No build step and no framework. Plain ES modules served as static files.
 | `src/route.js` | OSRM public routing (`router.project-osrm.org`), straight-line fallback, instruction text (es/en) |
 | `src/odo.js` | Pure odometer calibration: `makeOdo(refs)`, `toRoadbook`, `toRoute`, `factorAt` |
 | `src/places.js` | Place search: coordinate / Google Maps link parsing, Photon (`photon.komoot.io`, as-you-type, 4 s timeout) and Nominatim (explicit search only: their policy forbids autocomplete, max 1 req/s). Bias point = map centre rounded to 2 decimals, never the GPS fix |
+| `src/roadbook.js` | Pure roadbook reading helpers: `ROADBOOK_SCHEMA` (structured output) and `ROADBOOK_PROMPT`, `fitImage` (photo size for Claude's image limits), `cleanRoadbook` (validate the answer), `roadbookPoints` / `roadbookZones` (answer → plan) |
+| `src/claude.js` | `readRoadbook`: calls Claude (`claude-opus-5-5`, adaptive thinking, effort high, streaming, server-side refusal fallback) from the browser with the crew's own API key via the vendored SDK, loaded on demand |
 | `src/app.js` | State `S`, Leaflet map (styles in `MAP_STYLES`: default `hybrid` = Esri World Imagery satellite + Esri roads/labels overlays; also satellite, CARTO street, CARTO night), GPS `watchPosition`, practice simulator, 4 Hz `tick()` render loop, voice, import/export, localStorage |
 | `vendor/leaflet/` | Leaflet 1.9.4, vendored so race day doesn't depend on a CDN |
-| `tests/*.test.js` | `node:test` unit tests: `pace.test.js` (pace + geo), `odo.test.js`, `places.test.js` |
+| `vendor/anthropic-sdk/` | `@anthropic-ai/sdk` 1.20.0 bundled to one ES module (rebuild steps in its README) |
+| `tests/*.test.js` | `node:test` unit tests: `pace.test.js` (pace + geo), `odo.test.js`, `places.test.js`, `roadbook.test.js`, `claude.test.js` (the real SDK against canned API answers, no network) |
 
 Data flow: GPS fix → `onFix` (snap, smooth speed, checkpoint crossing with time interpolation) → `tick()` every 250 ms extrapolates position by speed × fix age (`curAlong`), converts it to roadbook metres and renders the delta.
 
@@ -48,24 +51,27 @@ Plan flow: `changed()` → `normaliseKinds` → `refreshSchedule` (→ `applyOdo
 
 State lives in `localStorage` key `regularity-pace.v1` (plan, settings, cached route, log). Keep that key, or migrate it, when changing shapes.
 
+Roadbook photo flow: Plan → Read roadbook → photos re-encoded as JPEG within 2576 px / 4784 visual tokens (`fitImage`) → `readRoadbook` → review sheet (start/finish searched with Nominatim, tick boxes) → `applyRb`: start and finish pinned, every other point `byKm`, finish km = calibration reference, then `buildRoute`. The Claude API key lives in its own localStorage key `regularity-pace.claude-key`, never in the plan, exports or `save()`.
+
 ## Commands
 - `npm run dev`: serve at http://localhost:5173 (GPS works on localhost; phones need HTTPS)
-- `npm test`: unit tests (Node 20+, installed with Homebrew at `/opt/homebrew/bin`). **Run after any change to geo.js, pace.js, odo.js or places.js.**
+- `npm test`: unit tests (Node 20+, installed with Homebrew at `/opt/homebrew/bin`). **Run after any change to geo.js, pace.js, odo.js, places.js, roadbook.js or claude.js.**
 - No Node? `python3 -m http.server 5173` serves the app just as well.
 - Debug in the browser console: `window.__pace` is the live state. Set `__pace.settings.simSpeed = 500` to fast-forward practice mode.
 
 ## Conventions
-- Keep `geo.js`, `pace.js`, `odo.js` and the helpers in `places.js` pure (no DOM, no Leaflet) and covered by tests. Add a test before changing a formula.
+- Keep `geo.js`, `pace.js`, `odo.js`, `roadbook.js` and the helpers in `places.js` pure (no DOM, no Leaflet) and covered by tests. Add a test before changing a formula.
 - Text from imports or user input goes through `esc()` before `innerHTML`.
 - Touch targets ≥ 44 px, inputs 16 px (stops iOS zoom), readable in direct sunlight. The delta must stay the largest thing on screen.
 - No new runtime dependencies without a strong reason. If you add one, vendor it.
+- Never send the GPS position or track to a third party. Roadbook reading sends only the pages and the crew's note; it must stay a user action, and nothing changes in the plan before the review.
 - Spanish matters: users are in Colombia. Voice already supports es-CO; UI strings are English for now.
 
 ## Known limits and roadmap ideas
 1. **Background GPS**: browsers stop GPS when the screen locks. Screen Wake Lock is used. For real background tracking, wrap with Capacitor (iOS/Android) and use a background-geolocation plugin.
 2. **Offline maps**: cache tiles for the route corridor with a service worker before the event (mountain areas lose signal).
 3. **Odometer calibration**: done (`odo.js`, references from map points with a km and live Sync km). Possible next: a calibration-zone measure (official length vs GPS track length) as the base factor before any reference.
-4. **Roadbook import**: entering points by km is done (`insertAtKm`), and place search with suggestions (`places.js`). Next: bulk paste of a table "km, type, avg/time" and reading a photo or PDF of the roadbook.
+4. **Roadbook import**: done for entering points by km (`insertAtKm`), place search (`places.js`) and reading photos or a PDF with Claude (`roadbook.js`, `claude.js`). Next: a bulk paste of a table "km, type, avg/time", and editing values in the review instead of afterwards.
 5. **Multiple stages / regularity sections** with separate start times and liaison (transit) sections that aren't timed.
 6. The dashboard shows the current roadbook km (tile, tap to sync). Next: "you should be at km 12.34 now" as a big alternative readout (some crews prefer distance over time).
 7. **Speed tables**: seconds per 100 m tables; beeps every 100 m. Spanish UI (i18n table), audio beeps every 100 m, stage results export.
