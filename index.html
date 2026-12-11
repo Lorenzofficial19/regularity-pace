@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101318">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Regularity Pace</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="map"></div>
+
+<!-- Top: the delta. This is the number the co-driver lives by. -->
+<header id="hud" class="hud idle">
+  <div class="hud-main">
+    <div id="delta" class="delta">—</div>
+    <div id="advice" class="advice">Open Plan to load your route</div>
+  </div>
+  <div class="hud-side">
+    <div id="clock" class="clock">--:--:--</div>
+    <div id="elapsed" class="sub">Rally time —</div>
+    <div id="gap" class="sub"></div>
+  </div>
+</header>
+
+<div id="turn" class="turn" hidden>
+  <div id="turnIcon" class="turn-icon">↑</div>
+  <div class="turn-txt"><div id="turnDist" class="turn-dist"></div><div id="turnText" class="turn-text"></div></div>
+</div>
+
+<div id="badges" class="badges"></div>
+<button id="bLayers" class="fab layers" aria-label="Change map style">▦</button>
+<button id="bCenter" class="fab" hidden aria-label="Re-center on my position">◎</button>
+
+<!-- Bottom: speeds and what's next -->
+<section id="dash" class="dash">
+  <div class="stats">
+    <div class="stat"><span class="lbl">Speed</span><b id="sSpeed">0</b><small>km/h</small></div>
+    <div class="stat"><span class="lbl">Target avg</span><b id="sTarget">—</b><small>km/h</small></div>
+    <div class="stat hl"><span class="lbl">Drive at</span><b id="sReq">—</b><small>km/h to be on time</small></div>
+    <div class="stat wide"><span class="lbl">Next checkpoint</span><b id="sNextName">—</b><small id="sNextInfo"></small><small id="sNote" class="note-live"></small></div>
+  </div>
+  <nav class="bar">
+    <button id="bPlan">Plan</button>
+    <button id="bGo" class="go">Start</button>
+    <button id="bLog">Times</button>
+    <button id="bMore">Settings</button>
+  </nav>
+</section>
+
+<!-- Plan sheet -->
+<aside id="planSheet" class="sheet" hidden>
+  <div class="sheet-head"><h2>Rally plan</h2><button class="close" data-close>Done</button></div>
+  <div class="sheet-body">
+    <label class="f">Rally name<input id="pName" autocomplete="off"></label>
+    <div class="row">
+      <label class="f grow">Start time (hour zero)<input id="pStart" type="time" step="1"></label>
+      <button id="bStartNow" class="ghost">Now</button>
+    </div>
+    <div class="clockbox">
+      <div><b>Official clock</b><p class="hint">Phone clocks can be seconds off. Press the button exactly when the organisers' clock shows :00 seconds.</p></div>
+      <div class="row">
+        <button id="bSync" class="ghost grow">Tap at official :00</button>
+        <label class="f off">Offset, s<input id="pOffset" type="number" step="0.1" inputmode="decimal"></label>
+      </div>
+    </div>
+    <label class="f">On-pace window (± seconds)<input id="pTol" type="number" step="0.1" min="0" inputmode="decimal"></label>
+
+    <h3>Points</h3>
+    <p class="hint">1. Put the <b>Start</b> and <b>Finish</b> (and <b>Via</b> points if needed to follow the right roads), then <b>Build road route</b>.<br>
+    2. Add checkpoints and speed changes by their <b>roadbook km</b>.<br>
+    3. On each point, give either the <b>average to the next point</b> or an <b>arrival time</b> at it. <b>Hold</b> or <b>Leave at</b> sets waiting / restart times.</p>
+    <div class="row wrap">
+      <button id="bAddTap" class="ghost">Tap map to add</button>
+      <button id="bAddHere" class="ghost">Add my location</button>
+    </div>
+    <div class="row">
+      <input id="pCoord" class="grow" placeholder="Paste lat, lng or a Google Maps link" autocomplete="off">
+      <button id="bAddCoord">Add</button>
+    </div>
+    <div class="kmbox">
+      <label class="f grow">Roadbook km<input id="pKm" type="text" inputmode="decimal" placeholder="12.45" autocomplete="off"></label>
+      <label class="f">Type<select id="pKmKind"><option value="cp">Checkpoint</option><option value="change">Speed change</option><option value="via">Via</option></select></label>
+      <button id="bAddKm" class="primary">Add</button>
+    </div>
+    <ol id="pList" class="plist"></ol>
+    <div id="pSummary" class="summary"></div>
+    <button id="bRoute" class="primary">Build road route</button>
+
+    <h3>Speed controls</h3>
+    <p class="hint">Zones where a maximum speed is checked. The app warns you before them and turns red if you go over.</p>
+    <ol id="zList" class="zlist"></ol>
+    <button id="bAddZone" class="ghost">Add speed control</button>
+
+    <details class="io">
+      <summary>Import, export and sample</summary>
+      <p class="hint">Paste JSON exported from this app, or CSV lines: <code>name, lat, lng, avg km/h, kind, hold s, arrive HH:MM:SS, leave HH:MM:SS, note</code> (kind = start, cp, change, via, finish).</p>
+      <textarea id="ioText" rows="6" spellcheck="false" placeholder="Start, 4.6946, -74.0306, 40, start, 0"></textarea>
+      <div class="row wrap">
+        <button id="bImport">Import</button>
+        <button id="bExport" class="ghost">Export</button>
+        <button id="bCopy" class="ghost">Copy</button>
+        <button id="bSample" class="ghost">Load Bogotá sample</button>
+        <button id="bClear" class="ghost danger">Clear points</button>
+      </div>
+    </details>
+  </div>
+</aside>
+
+<!-- Times sheet -->
+<aside id="logSheet" class="sheet" hidden>
+  <div class="sheet-head"><h2>Checkpoint times</h2><button class="close" data-close>Done</button></div>
+  <div class="sheet-body">
+    <div id="logSummary" class="summary"></div>
+    <p class="hint">The track log records your delta every second, so after the stage you can check your time at any secret checkpoint the organisers reveal.</p>
+    <div class="scroll"><table class="log"><thead><tr><th>Point</th><th>Ideal</th><th>Actual</th><th>Delta</th></tr></thead><tbody id="logBody"></tbody></table></div>
+    <div class="row wrap">
+      <button id="bLogCsv" class="ghost">Download times CSV</button>
+      <button id="bTrackCsv" class="ghost">Download track (every second)</button>
+      <button id="bLogClear" class="ghost danger">Clear times</button>
+    </div>
+  </div>
+</aside>
+
+<!-- Settings sheet -->
+<aside id="moreSheet" class="sheet" hidden>
+  <div class="sheet-head"><h2>Settings</h2><button class="close" data-close>Done</button></div>
+  <div class="sheet-body">
+    <label class="tog"><input type="checkbox" id="oVoice"> Voice co-driver</label>
+    <label class="f">Voice language
+      <select id="oLang"><option value="es">Español</option><option value="en">English</option></select>
+    </label>
+    <label class="f">Map
+      <select id="oMap"><option value="hybrid">Satellite + roads</option><option value="sat">Satellite only</option><option value="street">Street map</option><option value="night">Night map</option></select>
+    </label>
+    <h3>Practice mode</h3>
+    <p class="hint">Simulates a car driving your route so you can rehearse at home. Turn it on, press Start, and move the slider to drive faster or slower than the target.</p>
+    <label class="tog"><input type="checkbox" id="oSim"> Simulate driving</label>
+    <label class="f">Simulated speed: <b id="oSimVal">40</b> km/h<input type="range" id="oSimSpeed" min="0" max="120" step="1" value="40"></label>
+    <h3>Good to know</h3>
+    <p class="hint">Keep the phone on a charger with the screen on: browsers pause GPS when the screen locks. Phone GPS is usually accurate to 3–10 m, so treat tenths of a second as a guide, not gospel.</p>
+  </div>
+</aside>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>
