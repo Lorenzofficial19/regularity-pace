@@ -47,6 +47,7 @@
     <div class="stat"><span class="lbl">Target avg</span><b id="sTarget">—</b><small>km/h</small></div>
     <div class="stat hl"><span class="lbl">Drive at</span><b id="sReq">—</b><small>km/h to be on time</small></div>
     <div class="stat wide"><span class="lbl">Next checkpoint</span><b id="sNextName">—</b><small id="sNextInfo"></small><small id="sNote" class="note-live"></small></div>
+    <button id="bOdo" class="stat odo" aria-label="Roadbook km. Tap as you pass a landmark to sync"><span class="lbl">Roadbook km</span><b id="sKm">—</b><small>tap to sync</small></button>
   </div>
   <nav class="bar">
     <button id="bPlan">Plan</button>
@@ -75,16 +76,17 @@
     <label class="f">On-pace window (± seconds)<input id="pTol" type="number" step="0.1" min="0" inputmode="decimal"></label>
 
     <h3>Points</h3>
-    <p class="hint">1. Put the <b>Start</b> and <b>Finish</b> (and <b>Via</b> points if needed to follow the right roads), then <b>Build road route</b>.<br>
+    <p class="hint">1. Search the <b>Start</b> and <b>Finish</b>: type a place or address and pick a suggestion (or paste coordinates or a Google Maps link, or tap the map). Add <b>Via</b> points if the route must follow specific roads. The road route builds itself.<br>
     2. Add checkpoints and speed changes by their <b>roadbook km</b>.<br>
     3. On each point, give either the <b>average to the next point</b> or an <b>arrival time</b> at it. <b>Hold</b> or <b>Leave at</b> sets waiting / restart times.</p>
+    <div class="search">
+      <input id="pSearch" type="search" placeholder="Search a place or address, or paste lat, lng" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" role="combobox" aria-label="Search a place to add" aria-autocomplete="list" aria-expanded="false" aria-controls="pSug">
+      <ul id="pSug" class="sug" role="listbox" aria-label="Suggestions" hidden></ul>
+    </div>
+    <div id="pPick" class="pick" hidden></div>
     <div class="row wrap">
       <button id="bAddTap" class="ghost">Tap map to add</button>
       <button id="bAddHere" class="ghost">Add my location</button>
-    </div>
-    <div class="row">
-      <input id="pCoord" class="grow" placeholder="Paste lat, lng or a Google Maps link" autocomplete="off">
-      <button id="bAddCoord">Add</button>
     </div>
     <div class="kmbox">
       <label class="f grow">Roadbook km<input id="pKm" type="text" inputmode="decimal" placeholder="12.45" autocomplete="off"></label>
@@ -95,6 +97,11 @@
     <div id="pSummary" class="summary"></div>
     <button id="bRoute" class="primary">Build road route</button>
 
+    <h3>Odometer calibration</h3>
+    <p class="hint">The organisers' odometer never matches the map exactly (often 1–3 %), and the ideal times come from <b>their</b> distances. Give a <b>Roadbook km</b> to points you placed on the map (a landmark, the finish), or tap <b>Roadbook km</b> on the dashboard as you pass a landmark while driving. Distances, checkpoints placed by km, speed controls and ideal times then follow the roadbook.</p>
+    <div id="odoSummary" class="summary"></div>
+    <ol id="odoList" class="zlist"></ol>
+
     <h3>Speed controls</h3>
     <p class="hint">Zones where a maximum speed is checked. The app warns you before them and turns red if you go over.</p>
     <ol id="zList" class="zlist"></ol>
@@ -102,7 +109,7 @@
 
     <details class="io">
       <summary>Import, export and sample</summary>
-      <p class="hint">Paste JSON exported from this app, or CSV lines: <code>name, lat, lng, avg km/h, kind, hold s, arrive HH:MM:SS, leave HH:MM:SS, note</code> (kind = start, cp, change, via, finish).</p>
+      <p class="hint">Paste JSON exported from this app, or CSV lines: <code>name, lat, lng, avg km/h, kind, hold s, arrive HH:MM:SS, leave HH:MM:SS, note, roadbook km</code> (kind = start, cp, change, via, finish).</p>
       <textarea id="ioText" rows="6" spellcheck="false" placeholder="Start, 4.6946, -74.0306, 40, start, 0"></textarea>
       <div class="row wrap">
         <button id="bImport">Import</button>
@@ -127,6 +134,18 @@
       <button id="bTrackCsv" class="ghost">Download track (every second)</button>
       <button id="bLogClear" class="ghost danger">Clear times</button>
     </div>
+  </div>
+</aside>
+
+<!-- Sync km sheet: opened from the Roadbook km tile while driving -->
+<aside id="odoSheet" class="sheet" hidden>
+  <div class="sheet-head"><h2>Sync km</h2><button class="close" data-close>Cancel</button></div>
+  <div class="sheet-body">
+    <p id="odoAt" class="hint"></p>
+    <label class="f">Roadbook km of the spot you just passed<input id="oKm" type="text" inputmode="decimal" autocomplete="off"></label>
+    <div id="odoQuick" class="row wrap"></div>
+    <button id="bOdoSet" class="primary">Sync here</button>
+    <p class="hint">Tap the tile the moment you pass a landmark from the roadbook, then type its km. The position is taken at the tap, so typing slowly is fine.</p>
   </div>
 </aside>
 

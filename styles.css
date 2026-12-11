@@ -54,7 +54,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .stat b { font: 700 34px/1.05 var(--num); font-variant-numeric: tabular-nums; }
 .stat small, .lbl { color: var(--mute); font-size: 12px; }
 .stat.hl b { color: var(--accent); }
-.stat.wide { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.stat.wide { grid-column: span 2; flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .stat.wide .lbl { width: 100%; }
 .stat.wide b { font-size: 24px; }
 .stat.wide small { font-size: 14px; color: var(--ink); }
@@ -144,3 +144,46 @@ table.log { width: 100%; border-collapse: collapse; font-variant-numeric: tabula
 .zone label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--mute); }
 .zone button { padding: 0; }
 .mk.change { background: #8e44ff; }
+
+/* Roadbook km tile (tap to sync) */
+.stat.odo { border: 0; min-height: 0; padding: 8px 10px; text-align: left; align-items: stretch; color: inherit; }
+.stat.odo b { color: var(--ink); }
+.stat.odo small { color: var(--accent); font-weight: 600; }
+.stat.odo:active { background: var(--line); }
+
+/* Odometer calibration list */
+.odoref { display: flex; gap: 8px; align-items: center; background: var(--panel2); border-radius: 12px; padding: 8px 10px; border-left: 4px solid var(--ok); font-size: 14px; }
+.odoref.bad { border-left-color: var(--late); }
+.odoref > div { flex: 1; }
+.odoref small { display: block; color: var(--mute); font-size: 12px; font-variant-numeric: tabular-nums; }
+.odoref.bad small { color: #ff7a6d; }
+.odoref button { padding: 0; min-width: 44px; }
+.tag { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 6px; background: var(--bg); color: var(--mute); }
+
+/* Place search with suggestions */
+.search { position: relative; }
+.search input { width: 100%; }
+.sug { list-style: none; margin: 4px 0 0; padding: 4px; position: absolute; z-index: 5; left: 0; right: 0; top: 100%; max-height: min(50vh, 380px); overflow-y: auto;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px #000b; }
+.sug[hidden] { display: none; }
+.sug li { display: flex; gap: 10px; align-items: center; min-height: 52px; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+.sug li.on { background: var(--bg); }
+@media (hover: hover) { .sug li[data-k]:hover { background: var(--bg); } }
+.sug .ic { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--bg); color: var(--mute); font-size: 15px; }
+.sug li.on .ic { background: var(--accent); color: #1a1a1a; }
+.sug .tx { flex: 1; display: flex; flex-direction: column; }
+.sug .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sug .s { color: var(--mute); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sug .d { flex: none; color: var(--mute); font-size: 12px; font-variant-numeric: tabular-nums; }
+.sug li.msg { color: var(--mute); cursor: default; min-height: 44px; font-size: 14px; }
+.pick { background: var(--panel2); border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 8px; border-left: 4px solid var(--accent); }
+.pick[hidden] { display: none; }
+.pick-head { display: flex; gap: 8px; align-items: flex-start; }
+.pick-head > div { flex: 1; }
+.pick-head b { display: block; font-size: 16px; }
+.pick-head small { color: var(--mute); font-size: 13px; }
+.pick-head button { padding: 0; min-width: 44px; }
+.pick .acts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pick .acts button { font-weight: 600; }
+.pick .acts button:first-child { background: var(--accent); color: #1a1a1a; border-color: var(--accent); }
+.mk.pickpin { background: var(--accent); color: #1a1a1a; font-size: 18px; }
